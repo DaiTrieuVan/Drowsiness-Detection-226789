@@ -6,6 +6,7 @@ import time
 import winsound
 import threading
 from dataclasses import dataclass, field
+from enum import Enum
 
 # Dùng API mới: mediapipe.tasks
 from mediapipe.tasks import python as mp_python
@@ -13,8 +14,14 @@ from mediapipe.tasks.python import vision
 
 
 # =============================================================================
-# CENTRAL CONFIGURATION AREA (STORY 1)
+# CENTRAL CONFIGURATION AREA (STORY 1 & STORY 2)
 # =============================================================================
+class EyeStatus(Enum):
+    OPEN = "OPEN"
+    CLOSED = "CLOSED"
+    LONG_CLOSED = "LONG CLOSED"
+
+
 @dataclass
 class DrowsinessConfig:
     """
@@ -38,10 +45,11 @@ class DrowsinessConfig:
     mar_threshold_ratio: float = 2.2      # yawn_threshold = baseline_mar * ratio
 
     # -------------------------------------------------------------------------
-    # 3. Eye & EAR Detection Rule Config
+    # 3. Eye & EAR Detection Rule Config (Story 2 Enhanced)
     # -------------------------------------------------------------------------
-    consec_frames_eye: int = 15           # Số frame nhắm mắt liên tiếp để kích hoạt báo động
+    consec_frames_eye: int = 15           # Số frame nhắm mắt liên tiếp để kích hoạt LONG CLOSED báo động
     ear_alarm_cooldown_sec: float = 1.0   # Giới hạn tần suất phát chuông báo nhắm mắt (giây)
+    face_loss_tolerance_frames: int = 5   # Số frame dung thứ khi mất dấu khuôn mặt trước khi reset
 
     # -------------------------------------------------------------------------
     # 4. Mouth & MAR / Yawn Rule Config
@@ -86,6 +94,86 @@ class DrowsinessConfig:
 
 # Khởi tạo bản ghi cấu hình mặc định cho hệ thống
 CONFIG = DrowsinessConfig()
+
+
+# =============================================================================
+# EYE TRACKER STATE MACHINE (STORY 2)
+# =============================================================================
+@dataclass
+class EyeTracker:
+    """
+    Theo dõi trạng thái mắt liên tục, phân biệt chớp mắt ngắn (Blink)
+    và nhắm mắt kéo dài (Long Closure), quản lý bộ đếm và dung thứ mất mặt.
+    """
+    status: EyeStatus = EyeStatus.OPEN
+    closed_frames: int = 0
+    closed_start_time: float = 0.0
+    closed_duration_sec: float = 0.0
+    blink_count: int = 0
+    long_closure_count: int = 0
+    face_lost_counter: int = 0
+    was_long_closed: bool = False
+
+    def update(self, is_closed: bool, current_time: float, config: DrowsinessConfig = CONFIG) -> bool:
+        """
+        Cập nhật trạng thái mắt dựa trên EAR frame hiện tại.
+        Trả về True nếu trạng thái là LONG_CLOSED (cần phát tiếng chuông báo động).
+        """
+        trigger_alarm = False
+
+        if is_closed:
+            if self.closed_frames == 0:
+                self.closed_start_time = current_time
+
+            self.closed_frames += 1
+            self.closed_duration_sec = current_time - self.closed_start_time
+
+            if self.closed_frames >= config.consec_frames_eye:
+                self.status = EyeStatus.LONG_CLOSED
+                self.was_long_closed = True
+                trigger_alarm = True
+            else:
+                self.status = EyeStatus.CLOSED
+        else:
+            # Mắt vừa mở lại sau chu kỳ nhắm
+            if self.closed_frames > 0:
+                if self.was_long_closed or self.closed_frames >= config.consec_frames_eye:
+                    self.long_closure_count += 1
+                else:
+                    self.blink_count += 1
+
+            self.status = EyeStatus.OPEN
+            self.closed_frames = 0
+            self.closed_duration_sec = 0.0
+            self.was_long_closed = False
+
+        return trigger_alarm
+
+    def handle_face_lost(self, config: DrowsinessConfig = CONFIG):
+        """
+        Xử lý an toàn khi không phát hiện khuôn mặt trong frame.
+        Dung thứ cho mất mặt ngắn (dưới tolerance frames) mà không reset đột ngột.
+        """
+        self.face_lost_counter += 1
+        if self.face_lost_counter > config.face_loss_tolerance_frames:
+            # Nếu mất mặt quá lâu, reset bộ đếm nhắm mắt tạm thời để tránh đếm sai
+            self.closed_frames = 0
+            self.closed_duration_sec = 0.0
+            self.status = EyeStatus.OPEN
+            self.was_long_closed = False
+
+    def reset_face_lost(self):
+        self.face_lost_counter = 0
+
+    def reset_all(self):
+        self.status = EyeStatus.OPEN
+        self.closed_frames = 0
+        self.closed_start_time = 0.0
+        self.closed_duration_sec = 0.0
+        self.blink_count = 0
+        self.long_closure_count = 0
+        self.face_lost_counter = 0
+        self.was_long_closed = False
 
 
 # =============================================================================
@@ -150,7 +238,7 @@ def calibrate_baseline(detector, cap, config: DrowsinessConfig = CONFIG):
         if not ret:
             continue
         frame = cv2.flip(frame, 1)
-        enhanced = apply_clahe_color(frame, config)  # calibrate trên ảnh đã CLAHE để đồng nhất điều kiện với lúc detect
+        enhanced = apply_clahe_color(frame, config)
 
         out = get_ear_mar_from_frame(detector, enhanced, config)
         display = enhanced.copy()
@@ -176,7 +264,7 @@ def calibrate_baseline(detector, cap, config: DrowsinessConfig = CONFIG):
     if len(ear_samples) == 0:
         raise RuntimeError("Khong thu duoc mau nao trong qua trinh calibration.")
 
-    # Median thay vi mean de han che nhieu (chop mat, mim mieng thoang qua) lam lech baseline
+    # Median thay vi mean de han che nhieu
     baseline_ear = float(np.median(ear_samples))
     baseline_mar = float(np.median(mar_samples))
     eye_threshold = baseline_ear * config.ear_threshold_ratio
@@ -188,7 +276,7 @@ def calibrate_baseline(detector, cap, config: DrowsinessConfig = CONFIG):
     return baseline_ear, eye_threshold, baseline_mar, yawn_threshold
 
 
-def draw_ear_gauge(img, ear_avg, baseline_ear, threshold, x=20, y=220, width=250, height=20, ear_max=0.45):
+def draw_ear_gauge(img, ear_avg, baseline_ear, threshold, x=20, y=250, width=250, height=20, ear_max=0.45):
     """Vạch vàng = baseline, vạch cam = threshold, chấm tròn = giá trị hiện tại."""
     def val_to_x(value, vmax):
         ratio = np.clip(value / vmax, 0, 1)
@@ -222,7 +310,7 @@ def main(config: DrowsinessConfig = CONFIG):
     )
     detector = vision.FaceLandmarker.create_from_options(options)
 
-    # Khởi động webcam (0 là cam mặc định của laptop)
+    # Khởi động webcam
     cap = cv2.VideoCapture(0)
 
     if not cap.isOpened():
@@ -233,13 +321,15 @@ def main(config: DrowsinessConfig = CONFIG):
     cv2.namedWindow(window_name)
     cv2.createTrackbar("Brightness", window_name, 100, 200, lambda x: None)
 
-    # Bước 1: Calibration để lấy baseline + threshold riêng cho người đang ngồi trước camera (cả EAR lẫn MAR)
+    # Calibration lấy baseline EAR và MAR
     baseline_ear, eye_threshold, baseline_mar, yawn_threshold = calibrate_baseline(detector, cap, config)
 
     print("Dang mo camera. Nhan 'c' de BAT/TAT CLAHE. Nhan 'r' de calibrate lai. Nhan 'q' de thoat.")
     print("Nhan '+' de tang do sang, '-' de giam do sang (hoac keo thanh cuon trackbar).")
 
-    closed_eyes_counter = 0
+    # Khởi tạo tracker mắt cho Story 2
+    eye_tracker = EyeTracker()
+
     yawn_counter = 0
     yawn_count_total = 0
     last_alarm_time = 0
@@ -255,6 +345,7 @@ def main(config: DrowsinessConfig = CONFIG):
             break
 
         frame = cv2.flip(frame, 1)
+        current_time = time.time()
 
         trackbar_val = cv2.getTrackbarPos("Brightness", window_name)
         if trackbar_val != -1:
@@ -282,33 +373,40 @@ def main(config: DrowsinessConfig = CONFIG):
         cv2.putText(display_frame, brightness_text, (w - 260, 65), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
 
         if not result.face_landmarks:
+            # Xử lý mất dấu khuôn mặt an toàn (Resilience)
+            eye_tracker.handle_face_lost(config)
             cv2.putText(display_frame, "KHONG PHAT HIEN KHUON MAT", (20, 120), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2)
         else:
+            eye_tracker.reset_face_lost()
             lm = result.face_landmarks[0]
+
             ear_left  = compute_ear(lm, config.left_eye,  w, h)
             ear_right = compute_ear(lm, config.right_eye, w, h)
             ear_avg   = (ear_left + ear_right) / 2.0
             mar       = compute_mar(lm, config.mouth, w, h)
 
-            # --- Xử lý cảnh báo mắt nhắm ---
-            eye_status = "MO" if ear_avg >= eye_threshold else "NHAM"
-            eye_color  = (0, 255, 0) if eye_status == "MO" else (0, 0, 255)
+            # --- Story 2: Xử lý phân biệt nhắm mắt & chớp mắt qua EyeTracker ---
+            is_eye_closed_frame = ear_avg < eye_threshold
+            trigger_eye_alarm = eye_tracker.update(is_eye_closed_frame, current_time, config)
 
-            if eye_status == "NHAM":
-                closed_eyes_counter += 1
-                if closed_eyes_counter >= config.consec_frames_eye:
-                    cv2.rectangle(display_frame, (0, 0), (w, h), (0, 0, 255), 10)
-                    cv2.putText(display_frame, "CANH BAO: TAI XE BUON NGU!!!", (20, 280), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 255), 3)
+            # Thiết lập màu sắc và cảnh báo theo trạng thái mắt
+            if eye_tracker.status == EyeStatus.OPEN:
+                eye_color = (0, 255, 0)      # Xanh lá: Mắt mở
+            elif eye_tracker.status == EyeStatus.CLOSED:
+                eye_color = (0, 165, 255)    # Cam: Chớp mắt / Nhắm mắt ngắn
+            else:  # LONG_CLOSED
+                eye_color = (0, 0, 255)      # Đỏ: Mắt nhắm kéo dài (nguy hiểm)
 
-                    current_time = time.time()
-                    if current_time - last_alarm_time > config.ear_alarm_cooldown_sec:
-                        last_alarm_time = current_time
-                        threading.Thread(
-                            target=lambda: winsound.Beep(config.beep_eye_freq, config.beep_eye_dur_ms),
-                            daemon=True
-                        ).start()
-            else:
-                closed_eyes_counter = 0
+                cv2.rectangle(display_frame, (0, 0), (w, h), (0, 0, 255), 10)
+                cv2.putText(display_frame, "CANH BAO: TAI XE BUON NGU (LONG EYE CLOSURE)!!!",
+                            (20, 310), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 3)
+
+                if trigger_eye_alarm and (current_time - last_alarm_time > config.ear_alarm_cooldown_sec):
+                    last_alarm_time = current_time
+                    threading.Thread(
+                        target=lambda: winsound.Beep(config.beep_eye_freq, config.beep_eye_dur_ms),
+                        daemon=True
+                    ).start()
 
             # --- Xử lý phát hiện ngáp (MAR) ---
             is_yawning_frame = mar >= yawn_threshold
@@ -317,9 +415,8 @@ def main(config: DrowsinessConfig = CONFIG):
             if is_yawning_frame:
                 yawn_counter += 1
                 if yawn_counter >= config.consec_frames_yawn:
-                    cv2.putText(display_frame, "PHAT HIEN NGAP - DAU HIEU BUON NGU SOM", (20, 320), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 165, 255), 3)
+                    cv2.putText(display_frame, "PHAT HIEN NGAP - DAU HIEU BUON NGU SOM", (20, 345), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 165, 255), 3)
 
-                    current_time = time.time()
                     if current_time - last_yawn_alarm_time > config.yawn_alarm_cooldown_sec:
                         last_yawn_alarm_time = current_time
                         threading.Thread(
@@ -327,7 +424,7 @@ def main(config: DrowsinessConfig = CONFIG):
                             daemon=True
                         ).start()
 
-                    if not was_yawning:  # chỉ đếm 1 lần mỗi chu kỳ ngáp, không đếm từng frame
+                    if not was_yawning:
                         yawn_count_total += 1
                     was_yawning = True
             else:
@@ -346,15 +443,18 @@ def main(config: DrowsinessConfig = CONFIG):
             for p in mouth_pts:
                 cv2.circle(display_frame, p, 2, mouth_color, -1)
 
-            # --- Hiển thị thông tin ---
+            # --- Hiển thị thông tin Overlay (Story 2 Updated) ---
             cv2.putText(display_frame, f"EAR: {ear_avg:.3f} (nguong: {eye_threshold:.3f})", (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.8, eye_color, 2)
-            cv2.putText(display_frame, f"MAT: {eye_status}",      (20, 80), cv2.FONT_HERSHEY_SIMPLEX, 1.1, eye_color, 2)
-            cv2.putText(display_frame, f"Closed Frames: {closed_eyes_counter}/{config.consec_frames_eye}", (20, 120), cv2.FONT_HERSHEY_SIMPLEX, 0.7, eye_color, 2)
+            cv2.putText(display_frame, f"EYE STATUS: {eye_tracker.status.value}", (20, 80), cv2.FONT_HERSHEY_SIMPLEX, 1.0, eye_color, 2)
+            cv2.putText(display_frame, f"Closed Frames: {eye_tracker.closed_frames}/{config.consec_frames_eye} ({eye_tracker.closed_duration_sec:.1f}s)",
+                        (20, 115), cv2.FONT_HERSHEY_SIMPLEX, 0.65, eye_color, 2)
+            cv2.putText(display_frame, f"Blinks: {eye_tracker.blink_count}  |  Long Closures: {eye_tracker.long_closure_count}",
+                        (20, 145), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 255, 255), 2)
 
-            cv2.putText(display_frame, f"MAR: {mar:.3f} (nguong: {yawn_threshold:.3f})", (20, 155), cv2.FONT_HERSHEY_SIMPLEX, 0.7, mouth_color, 2)
-            cv2.putText(display_frame, f"Yawn Frames: {yawn_counter}/{config.consec_frames_yawn}  | So lan ngap: {yawn_count_total}", (20, 185), cv2.FONT_HERSHEY_SIMPLEX, 0.6, mouth_color, 2)
+            cv2.putText(display_frame, f"MAR: {mar:.3f} (nguong: {yawn_threshold:.3f})", (20, 180), cv2.FONT_HERSHEY_SIMPLEX, 0.7, mouth_color, 2)
+            cv2.putText(display_frame, f"Yawn Frames: {yawn_counter}/{config.consec_frames_yawn}  | So lan ngap: {yawn_count_total}", (20, 210), cv2.FONT_HERSHEY_SIMPLEX, 0.6, mouth_color, 2)
 
-            cv2.putText(display_frame, f"Baseline EAR/MAR: {baseline_ear:.3f} / {baseline_mar:.3f} (r: calibrate lai)", (20, 210), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 0), 1)
+            cv2.putText(display_frame, f"Baseline EAR/MAR: {baseline_ear:.3f} / {baseline_mar:.3f} (r: calibrate lai)", (20, 235), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 0), 1)
 
             draw_ear_gauge(display_frame, ear_avg, baseline_ear, eye_threshold)
 
@@ -367,9 +467,9 @@ def main(config: DrowsinessConfig = CONFIG):
         elif key == ord('c'):
             use_clahe = not use_clahe
         elif key == ord('r'):
-            # Calibrate lại giữa chừng, ví dụ đổi người lái hoặc điều kiện ánh sáng thay đổi nhiều
+            # Calibrate lại giữa chừng
             baseline_ear, eye_threshold, baseline_mar, yawn_threshold = calibrate_baseline(detector, cap, config)
-            closed_eyes_counter = 0
+            eye_tracker.reset_all()
             yawn_counter = 0
             yawn_count_total = 0
         elif key == ord('+') or key == ord('='):
