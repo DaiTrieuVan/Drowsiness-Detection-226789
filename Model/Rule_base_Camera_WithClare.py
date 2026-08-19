@@ -246,7 +246,7 @@ def main(config: DrowsinessConfig = CONFIG):
         h, w = display_frame.shape[:2]
 
         img_rgb = cv2.cvtColor(display_frame, cv2.COLOR_BGR2RGB)
-        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=img_rgb)
         result = detector.detect(mp_image)
 
         clahe_text = "CLAHE: ON (c: toggle)" if use_clahe else "CLAHE: OFF (c: toggle)"
