@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
 from collections import deque
-from config import EyeStatus, MouthStatus, HeadStatus, DrowsinessConfig, CONFIG
+from config import EyeStatus, MouthStatus, HeadStatus, DriverLevel, DrowsinessConfig, CONFIG
+from drowsiness_score import calculate_drowsiness_score
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,11 @@ class TemporalStateSnapshot:
     roll_deg: float
     head_down_duration_sec: float
     head_turned_duration_sec: float
+
+    # Story 7: Drowsiness Score & Driver Level
+    drowsiness_score: int
+    driver_level: DriverLevel
+    active_signals: tuple[str, ...]
 
     # Cờ tín hiệu báo động & trạng thái
     trigger_eye_alarm: bool
@@ -265,7 +271,7 @@ class HeadPoseTracker:
 
 
 # =============================================================================
-# TEMPORAL STATE MANAGER (STORY 6 MAIN CLASS)
+# TEMPORAL STATE MANAGER (STORY 6 & 7 MAIN CLASS)
 # =============================================================================
 class TemporalStateManager:
     """
@@ -318,7 +324,17 @@ class TemporalStateManager:
             # 4. Update Head Pose State
             self.head_tracker.update(pitch, yaw, roll, current_time, self.config)
 
-        # Đóng gói thành Snapshot độc lập với UI
+        # 5. Story 7: Tính toán Drowsiness Score & Driver Level
+        is_high_perclos = self.perclos_calc.is_high_perclos(self.config)
+        drowsiness_score, driver_level, active_signals = calculate_drowsiness_score(
+            eye_status=self.eye_tracker.status,
+            is_high_perclos=is_high_perclos,
+            is_yawning=self.mouth_tracker.is_yawning,
+            head_status=self.head_tracker.status,
+            config=self.config
+        )
+
+        # Đóng gói thành Snapshot bất biến độc lập với UI
         return TemporalStateSnapshot(
             eye_status=self.eye_tracker.status,
             mouth_status=self.mouth_tracker.status,
@@ -330,7 +346,7 @@ class TemporalStateManager:
 
             perclos_value=self.perclos_calc.get_perclos(),
             perclos_percentage=self.perclos_calc.get_perclos_percentage(),
-            is_high_perclos=self.perclos_calc.is_high_perclos(self.config),
+            is_high_perclos=is_high_perclos,
 
             yawn_duration_sec=self.mouth_tracker.open_duration_sec,
             yawn_count=self.mouth_tracker.yawn_count,
@@ -341,6 +357,10 @@ class TemporalStateManager:
             roll_deg=roll if is_face_detected else self.head_tracker.roll,
             head_down_duration_sec=self.head_tracker.head_down_duration_sec,
             head_turned_duration_sec=self.head_tracker.head_turned_duration_sec,
+
+            drowsiness_score=drowsiness_score,
+            driver_level=driver_level,
+            active_signals=tuple(active_signals),
 
             trigger_eye_alarm=trigger_eye_alarm,
             trigger_yawn_alarm=trigger_yawn_alarm,
