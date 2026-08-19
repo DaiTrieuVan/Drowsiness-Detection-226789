@@ -7,6 +7,7 @@ import winsound
 import threading
 from dataclasses import dataclass, field
 from enum import Enum
+from collections import deque
 
 # Dùng API mới: mediapipe.tasks
 from mediapipe.tasks import python as mp_python
@@ -14,7 +15,7 @@ from mediapipe.tasks.python import vision
 
 
 # =============================================================================
-# CENTRAL CONFIGURATION AREA (STORY 1 & STORY 2)
+# CENTRAL CONFIGURATION AREA (STORY 1, 2, 3)
 # =============================================================================
 class EyeStatus(Enum):
     OPEN = "OPEN"
@@ -45,7 +46,7 @@ class DrowsinessConfig:
     mar_threshold_ratio: float = 2.2      # yawn_threshold = baseline_mar * ratio
 
     # -------------------------------------------------------------------------
-    # 3. Eye & EAR Detection Rule Config (Story 2 Enhanced)
+    # 3. Eye & EAR Detection Rule Config
     # -------------------------------------------------------------------------
     consec_frames_eye: int = 15           # Số frame nhắm mắt liên tiếp để kích hoạt LONG CLOSED báo động
     ear_alarm_cooldown_sec: float = 1.0   # Giới hạn tần suất phát chuông báo nhắm mắt (giây)
@@ -59,9 +60,9 @@ class DrowsinessConfig:
     yawn_duration_sec: float = 2.5        # Thời gian duy trì ngáp tối thiểu để ghi nhận ngáp sâu
 
     # -------------------------------------------------------------------------
-    # 5. PERCLOS Config (Chuẩn bị cho Story tiếp theo)
+    # 5. PERCLOS Config (Story 3 Enhanced)
     # -------------------------------------------------------------------------
-    perclos_window_frames: int = 150      # Cửa sổ quan sát PERCLOS (~5s ở 30fps)
+    perclos_window_frames: int = 60       # Cửa sổ quan sát PERCLOS (60 frames ~2s ở 30fps)
     perclos_threshold: float = 0.20       # Ngưỡng PERCLOS (>20% thời gian nhắm mắt)
 
     # -------------------------------------------------------------------------
@@ -156,7 +157,6 @@ class EyeTracker:
         """
         self.face_lost_counter += 1
         if self.face_lost_counter > config.face_loss_tolerance_frames:
-            # Nếu mất mặt quá lâu, reset bộ đếm nhắm mắt tạm thời để tránh đếm sai
             self.closed_frames = 0
             self.closed_duration_sec = 0.0
             self.status = EyeStatus.OPEN
@@ -174,6 +174,44 @@ class EyeTracker:
         self.long_closure_count = 0
         self.face_lost_counter = 0
         self.was_long_closed = False
+
+
+# =============================================================================
+# PERCLOS CALCULATOR (STORY 3)
+# =============================================================================
+@dataclass
+class PERCLOSCalculator:
+    """
+    Tính toán chỉ số PERCLOS (Percentage of Eye Closure over Time)
+    sử dụng cấu trúc dữ liệu Sliding Window (deque).
+    """
+    window_size: int = 60
+    window: deque = field(default_factory=lambda: deque(maxlen=60))
+
+    def __post_init__(self):
+        self.window = deque(maxlen=self.window_size)
+
+    def add_frame(self, is_closed: bool):
+        """Thêm kết quả kiểm tra EAR của frame hiện tại vào sliding window."""
+        self.window.append(1 if is_closed else 0)
+
+    def get_perclos(self) -> float:
+        """Trả về tỷ lệ PERCLOS từ 0.0 đến 1.0."""
+        if not self.window:
+            return 0.0
+        return sum(self.window) / float(len(self.window))
+
+    def get_perclos_percentage(self) -> float:
+        """Trả về tỷ lệ phần trăm PERCLOS (%) từ 0.0% đến 100.0%."""
+        return self.get_perclos() * 100.0
+
+    def is_high_perclos(self, config: DrowsinessConfig = CONFIG) -> bool:
+        """Kiểm tra chỉ số PERCLOS có vượt ngưỡng perclos_threshold hay không."""
+        return self.get_perclos() >= config.perclos_threshold
+
+    def reset(self):
+        """Xóa sạch sliding window."""
+        self.window.clear()
 
 
 # =============================================================================
@@ -276,7 +314,7 @@ def calibrate_baseline(detector, cap, config: DrowsinessConfig = CONFIG):
     return baseline_ear, eye_threshold, baseline_mar, yawn_threshold
 
 
-def draw_ear_gauge(img, ear_avg, baseline_ear, threshold, x=20, y=250, width=250, height=20, ear_max=0.45):
+def draw_ear_gauge(img, ear_avg, baseline_ear, threshold, x=20, y=280, width=250, height=20, ear_max=0.45):
     """Vạch vàng = baseline, vạch cam = threshold, chấm tròn = giá trị hiện tại."""
     def val_to_x(value, vmax):
         ratio = np.clip(value / vmax, 0, 1)
@@ -327,8 +365,9 @@ def main(config: DrowsinessConfig = CONFIG):
     print("Dang mo camera. Nhan 'c' de BAT/TAT CLAHE. Nhan 'r' de calibrate lai. Nhan 'q' de thoat.")
     print("Nhan '+' de tang do sang, '-' de giam do sang (hoac keo thanh cuon trackbar).")
 
-    # Khởi tạo tracker mắt cho Story 2
+    # Khởi tạo EyeTracker & PERCLOSCalculator
     eye_tracker = EyeTracker()
+    perclos_calc = PERCLOSCalculator(window_size=config.perclos_window_frames)
 
     yawn_counter = 0
     yawn_count_total = 0
@@ -373,7 +412,7 @@ def main(config: DrowsinessConfig = CONFIG):
         cv2.putText(display_frame, brightness_text, (w - 260, 65), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
 
         if not result.face_landmarks:
-            # Xử lý mất dấu khuôn mặt an toàn (Resilience)
+            # Xử lý mất dấu khuôn mặt an toàn
             eye_tracker.handle_face_lost(config)
             cv2.putText(display_frame, "KHONG PHAT HIEN KHUON MAT", (20, 120), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2)
         else:
@@ -385,9 +424,15 @@ def main(config: DrowsinessConfig = CONFIG):
             ear_avg   = (ear_left + ear_right) / 2.0
             mar       = compute_mar(lm, config.mouth, w, h)
 
-            # --- Story 2: Xử lý phân biệt nhắm mắt & chớp mắt qua EyeTracker ---
+            # --- Story 2: Eye closure update ---
             is_eye_closed_frame = ear_avg < eye_threshold
             trigger_eye_alarm = eye_tracker.update(is_eye_closed_frame, current_time, config)
+
+            # --- Story 3: PERCLOS Calculation ---
+            perclos_calc.add_frame(is_eye_closed_frame)
+            perclos_pct = perclos_calc.get_perclos_percentage()
+            is_high_perclos = perclos_calc.is_high_perclos(config)
+            # Lưu ý: Tín hiệu HIGH_PERCLOS được cập nhật độc lập, không tự động phát alarm một mình
 
             # Thiết lập màu sắc và cảnh báo theo trạng thái mắt
             if eye_tracker.status == EyeStatus.OPEN:
@@ -395,11 +440,11 @@ def main(config: DrowsinessConfig = CONFIG):
             elif eye_tracker.status == EyeStatus.CLOSED:
                 eye_color = (0, 165, 255)    # Cam: Chớp mắt / Nhắm mắt ngắn
             else:  # LONG_CLOSED
-                eye_color = (0, 0, 255)      # Đỏ: Mắt nhắm kéo dài (nguy hiểm)
+                eye_color = (0, 0, 255)      # Đỏ: Mắt nhắm kéo dài
 
                 cv2.rectangle(display_frame, (0, 0), (w, h), (0, 0, 255), 10)
                 cv2.putText(display_frame, "CANH BAO: TAI XE BUON NGU (LONG EYE CLOSURE)!!!",
-                            (20, 310), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 3)
+                            (20, 370), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 3)
 
                 if trigger_eye_alarm and (current_time - last_alarm_time > config.ear_alarm_cooldown_sec):
                     last_alarm_time = current_time
@@ -415,7 +460,7 @@ def main(config: DrowsinessConfig = CONFIG):
             if is_yawning_frame:
                 yawn_counter += 1
                 if yawn_counter >= config.consec_frames_yawn:
-                    cv2.putText(display_frame, "PHAT HIEN NGAP - DAU HIEU BUON NGU SOM", (20, 345), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 165, 255), 3)
+                    cv2.putText(display_frame, "PHAT HIEN NGAP - DAU HIEU BUON NGU SOM", (20, 405), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 165, 255), 3)
 
                     if current_time - last_yawn_alarm_time > config.yawn_alarm_cooldown_sec:
                         last_yawn_alarm_time = current_time
@@ -443,7 +488,7 @@ def main(config: DrowsinessConfig = CONFIG):
             for p in mouth_pts:
                 cv2.circle(display_frame, p, 2, mouth_color, -1)
 
-            # --- Hiển thị thông tin Overlay (Story 2 Updated) ---
+            # --- Hiển thị thông tin Overlay (Story 3 Updated) ---
             cv2.putText(display_frame, f"EAR: {ear_avg:.3f} (nguong: {eye_threshold:.3f})", (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.8, eye_color, 2)
             cv2.putText(display_frame, f"EYE STATUS: {eye_tracker.status.value}", (20, 80), cv2.FONT_HERSHEY_SIMPLEX, 1.0, eye_color, 2)
             cv2.putText(display_frame, f"Closed Frames: {eye_tracker.closed_frames}/{config.consec_frames_eye} ({eye_tracker.closed_duration_sec:.1f}s)",
@@ -451,10 +496,15 @@ def main(config: DrowsinessConfig = CONFIG):
             cv2.putText(display_frame, f"Blinks: {eye_tracker.blink_count}  |  Long Closures: {eye_tracker.long_closure_count}",
                         (20, 145), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 255, 255), 2)
 
-            cv2.putText(display_frame, f"MAR: {mar:.3f} (nguong: {yawn_threshold:.3f})", (20, 180), cv2.FONT_HERSHEY_SIMPLEX, 0.7, mouth_color, 2)
-            cv2.putText(display_frame, f"Yawn Frames: {yawn_counter}/{config.consec_frames_yawn}  | So lan ngap: {yawn_count_total}", (20, 210), cv2.FONT_HERSHEY_SIMPLEX, 0.6, mouth_color, 2)
+            # Story 3: Hiển thị PERCLOS
+            perclos_color = (0, 0, 255) if is_high_perclos else (0, 255, 0)
+            perclos_tag = "[HIGH PERCLOS]" if is_high_perclos else "[NORMAL]"
+            cv2.putText(display_frame, f"PERCLOS: {perclos_pct:.1f}% {perclos_tag}", (20, 180), cv2.FONT_HERSHEY_SIMPLEX, 0.75, perclos_color, 2)
 
-            cv2.putText(display_frame, f"Baseline EAR/MAR: {baseline_ear:.3f} / {baseline_mar:.3f} (r: calibrate lai)", (20, 235), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 0), 1)
+            cv2.putText(display_frame, f"MAR: {mar:.3f} (nguong: {yawn_threshold:.3f})", (20, 215), cv2.FONT_HERSHEY_SIMPLEX, 0.7, mouth_color, 2)
+            cv2.putText(display_frame, f"Yawn Frames: {yawn_counter}/{config.consec_frames_yawn}  | So lan ngap: {yawn_count_total}", (20, 245), cv2.FONT_HERSHEY_SIMPLEX, 0.6, mouth_color, 2)
+
+            cv2.putText(display_frame, f"Baseline EAR/MAR: {baseline_ear:.3f} / {baseline_mar:.3f} (r: calibrate lai)", (20, 265), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 0), 1)
 
             draw_ear_gauge(display_frame, ear_avg, baseline_ear, eye_threshold)
 
@@ -470,6 +520,7 @@ def main(config: DrowsinessConfig = CONFIG):
             # Calibrate lại giữa chừng
             baseline_ear, eye_threshold, baseline_mar, yawn_threshold = calibrate_baseline(detector, cap, config)
             eye_tracker.reset_all()
+            perclos_calc.reset()
             yawn_counter = 0
             yawn_count_total = 0
         elif key == ord('+') or key == ord('='):
