@@ -10,8 +10,8 @@ import threading
 from mediapipe.tasks import python as mp_python
 from mediapipe.tasks.python import vision
 
-# Import mô-đun mới được phân tách cho Story 6
-from config import EyeStatus, MouthStatus, HeadStatus, DrowsinessConfig, CONFIG
+# Import các mô-đun được phân tách
+from config import EyeStatus, MouthStatus, HeadStatus, DriverLevel, DrowsinessConfig, CONFIG
 from temporal_state_manager import TemporalStateManager, TemporalStateSnapshot
 
 
@@ -167,7 +167,7 @@ def calibrate_baseline(detector, cap, config: DrowsinessConfig = CONFIG):
     return baseline_ear, eye_threshold, baseline_mar, yawn_threshold
 
 
-def draw_ear_gauge(img, ear_avg, baseline_ear, threshold, x=20, y=370, width=250, height=20, ear_max=0.45):
+def draw_ear_gauge(img, ear_avg, baseline_ear, threshold, x=20, y=410, width=250, height=20, ear_max=0.45):
     """Vạch vàng = baseline, vạch cam = threshold, chấm tròn = giá trị hiện tại."""
     def val_to_x(value, vmax):
         ratio = np.clip(value / vmax, 0, 1)
@@ -191,7 +191,7 @@ def draw_ear_gauge(img, ear_avg, baseline_ear, threshold, x=20, y=370, width=250
 
 
 # =============================================================================
-# MAIN APPLICATION LOOP (STORY 6 INTEGRATION)
+# MAIN APPLICATION LOOP (STORY 7 INTEGRATION)
 # =============================================================================
 def main(config: DrowsinessConfig = CONFIG):
     base_options = mp_python.BaseOptions(model_asset_path=config.model_path)
@@ -218,7 +218,7 @@ def main(config: DrowsinessConfig = CONFIG):
     print("Dang mo camera. Nhan 'c' de BAT/TAT CLAHE. Nhan 'r' de calibrate lai. Nhan 'q' de thoat.")
     print("Nhan '+' de tang do sang, '-' de giam do sang (hoac keo thanh cuon trackbar).")
 
-    # Khởi tạo Quản lý trạng thái theo chuỗi thời gian (Story 6)
+    # Khởi tạo Quản lý trạng thái theo chuỗi thời gian (Story 6 & 7)
     state_manager = TemporalStateManager(config)
 
     last_alarm_time = 0
@@ -263,7 +263,6 @@ def main(config: DrowsinessConfig = CONFIG):
         is_face_detected = result.face_landmarks is not None and len(result.face_landmarks) > 0
 
         if not is_face_detected:
-            # Cập nhật TemporalStateManager khi không phát hiện khuôn mặt
             snapshot = state_manager.update_frame(
                 ear_avg=0.0, mar=0.0, pitch=0.0, yaw=0.0, roll=0.0,
                 eye_threshold=eye_threshold, yawn_threshold=yawn_threshold,
@@ -280,53 +279,43 @@ def main(config: DrowsinessConfig = CONFIG):
             mar       = compute_mar(lm, config.mouth, w, h)
             pitch, yaw, roll = estimate_head_pose(lm, w, h)
 
-            # Cập nhật TemporalStateManager nhận snapshot bất biến (Story 6 Core)
+            # Cập nhật TemporalStateManager nhận snapshot bất biến (Story 6 & 7)
             snapshot = state_manager.update_frame(
                 ear_avg=ear_avg, mar=mar, pitch=pitch, yaw=yaw, roll=roll,
                 eye_threshold=eye_threshold, yawn_threshold=yawn_threshold,
                 is_face_detected=True, current_time=current_time
             )
 
-            # --- Thiết lập màu sắc và cảnh báo dựa trên Snapshot ---
-            if snapshot.eye_status == EyeStatus.OPEN:
-                eye_color = (0, 255, 0)
-            elif snapshot.eye_status == EyeStatus.CLOSED:
-                eye_color = (0, 165, 255)
-            else:  # LONG_CLOSED
-                eye_color = (0, 0, 255)
+            # --- Story 7: Thiết lập màu sắc và cảnh báo dựa trên DriverLevel & Drowsiness Score ---
+            if snapshot.driver_level == DriverLevel.NORMAL:
+                driver_level_color = (0, 255, 0)   # Xanh lá
+            elif snapshot.driver_level == DriverLevel.WARNING:
+                driver_level_color = (0, 255, 255) # Vàng: Mệt mỏi nhẹ
+            else:  # DROWSY
+                driver_level_color = (0, 0, 255)   # Đỏ: Nguy hiểm buồn ngủ
                 cv2.rectangle(display_frame, (0, 0), (w, h), (0, 0, 255), 10)
-                cv2.putText(display_frame, "CANH BAO: TAI XE BUON NGU (LONG EYE CLOSURE)!!!",
-                            (20, 470), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 3)
+                cv2.putText(display_frame, "CANH BAO: TAI XE BUON NGU NGUY HIEM (DROWSY)!!!",
+                            (20, 510), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 3)
 
-                if snapshot.trigger_eye_alarm and (current_time - last_alarm_time > config.ear_alarm_cooldown_sec):
-                    last_alarm_time = current_time
-                    threading.Thread(
-                        target=lambda: winsound.Beep(config.beep_eye_freq, config.beep_eye_dur_ms),
-                        daemon=True
-                    ).start()
+            # Phân màu từng thành phần
+            eye_color = (0, 0, 255) if snapshot.eye_status == EyeStatus.LONG_CLOSED else ((0, 165, 255) if snapshot.eye_status == EyeStatus.CLOSED else (0, 255, 0))
+            mouth_color = (0, 165, 255) if snapshot.mouth_status == MouthStatus.YAWNING else ((0, 255, 255) if snapshot.mouth_status == MouthStatus.OPEN else (0, 255, 0))
+            head_color = (0, 0, 255) if snapshot.head_status == HeadStatus.DOWN else ((0, 255, 255) if snapshot.head_status == HeadStatus.TURNED else (0, 255, 0))
 
-            if snapshot.mouth_status == MouthStatus.CLOSED:
-                mouth_color = (0, 255, 0)
-            elif snapshot.mouth_status == MouthStatus.OPEN:
-                mouth_color = (0, 255, 255)
-            else:  # YAWNING
-                mouth_color = (0, 165, 255)
-                cv2.putText(display_frame, "PHAT HIEN NGAP - DAU HIEU BUON NGU SOM",
-                            (20, 505), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 165, 255), 3)
+            # Phát còi Beep nếu có tín hiệu trigger
+            if snapshot.trigger_eye_alarm and (current_time - last_alarm_time > config.ear_alarm_cooldown_sec):
+                last_alarm_time = current_time
+                threading.Thread(
+                    target=lambda: winsound.Beep(config.beep_eye_freq, config.beep_eye_dur_ms),
+                    daemon=True
+                ).start()
 
-                if (snapshot.trigger_yawn_alarm or snapshot.is_yawning) and (current_time - last_yawn_alarm_time > config.yawn_alarm_cooldown_sec):
-                    last_yawn_alarm_time = current_time
-                    threading.Thread(
-                        target=lambda: winsound.Beep(config.beep_yawn_freq, config.beep_yawn_dur_ms),
-                        daemon=True
-                    ).start()
-
-            if snapshot.head_status == HeadStatus.NORMAL:
-                head_color = (0, 255, 0)
-            elif snapshot.head_status == HeadStatus.DOWN:
-                head_color = (0, 0, 255)
-            else:  # TURNED
-                head_color = (0, 255, 255)
+            if (snapshot.trigger_yawn_alarm or snapshot.is_yawning) and (current_time - last_yawn_alarm_time > config.yawn_alarm_cooldown_sec):
+                last_yawn_alarm_time = current_time
+                threading.Thread(
+                    target=lambda: winsound.Beep(config.beep_yawn_freq, config.beep_yawn_dur_ms),
+                    daemon=True
+                ).start()
 
             # --- Vẽ landmark mắt & miệng ---
             for eye_pts in [config.left_eye, config.right_eye]:
@@ -339,26 +328,28 @@ def main(config: DrowsinessConfig = CONFIG):
             for p in mouth_pts:
                 cv2.circle(display_frame, p, 2, mouth_color, -1)
 
-            # --- Hiển thị thông tin Overlay đọc trực tiếp từ Snapshot (Story 6 UI Decoupled) ---
-            cv2.putText(display_frame, f"EAR: {ear_avg:.3f} (nguong: {eye_threshold:.3f})", (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.8, eye_color, 2)
-            cv2.putText(display_frame, f"EYE STATUS: {snapshot.eye_status.value}", (20, 80), cv2.FONT_HERSHEY_SIMPLEX, 1.0, eye_color, 2)
-            cv2.putText(display_frame, f"Closed Dur: {snapshot.eye_closed_duration_sec:.1f}s", (20, 115), cv2.FONT_HERSHEY_SIMPLEX, 0.65, eye_color, 2)
-            cv2.putText(display_frame, f"Blinks: {snapshot.blink_count}  |  Long Closures: {snapshot.long_blink_count}",
-                        (20, 145), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 255, 255), 2)
+            # --- Story 7 UI Overlay: Hiển thị Drowsiness Score & Driver Level ---
+            signals_str = ", ".join(snapshot.active_signals) if snapshot.active_signals else "None"
+            cv2.putText(display_frame, f"DRIVER LEVEL: {snapshot.driver_level.value} (Score: {snapshot.drowsiness_score})",
+                        (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.9, driver_level_color, 2)
+            cv2.putText(display_frame, f"Signals: [{signals_str}]", (20, 70), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (200, 200, 200), 1)
+
+            # Hiển thị thông số chi tiết
+            cv2.putText(display_frame, f"EAR: {ear_avg:.3f} (nguong: {eye_threshold:.3f}) | EYE: {snapshot.eye_status.value}", (20, 105), cv2.FONT_HERSHEY_SIMPLEX, 0.7, eye_color, 2)
+            cv2.putText(display_frame, f"Closed Dur: {snapshot.eye_closed_duration_sec:.1f}s | Blinks: {snapshot.blink_count} | Long: {snapshot.long_blink_count}",
+                        (20, 135), cv2.FONT_HERSHEY_SIMPLEX, 0.65, eye_color, 2)
 
             perclos_color = (0, 0, 255) if snapshot.is_high_perclos else (0, 255, 0)
             perclos_tag = "[HIGH PERCLOS]" if snapshot.is_high_perclos else "[NORMAL]"
-            cv2.putText(display_frame, f"PERCLOS: {snapshot.perclos_percentage:.1f}% {perclos_tag}", (20, 180), cv2.FONT_HERSHEY_SIMPLEX, 0.75, perclos_color, 2)
+            cv2.putText(display_frame, f"PERCLOS: {snapshot.perclos_percentage:.1f}% {perclos_tag}", (20, 170), cv2.FONT_HERSHEY_SIMPLEX, 0.7, perclos_color, 2)
 
-            cv2.putText(display_frame, f"MAR: {mar:.3f} (nguong: {yawn_threshold:.3f})", (20, 215), cv2.FONT_HERSHEY_SIMPLEX, 0.7, mouth_color, 2)
-            cv2.putText(display_frame, f"MOUTH: {snapshot.mouth_status.value}", (20, 245), cv2.FONT_HERSHEY_SIMPLEX, 0.7, mouth_color, 2)
+            cv2.putText(display_frame, f"MAR: {mar:.3f} (nguong: {yawn_threshold:.3f}) | MOUTH: {snapshot.mouth_status.value}", (20, 205), cv2.FONT_HERSHEY_SIMPLEX, 0.7, mouth_color, 2)
             yawn_yes_no = "YES" if snapshot.is_yawning else "NO"
-            cv2.putText(display_frame, f"YAWN: {yawn_yes_no}  |  Yawn Count: {snapshot.yawn_count}", (20, 275), cv2.FONT_HERSHEY_SIMPLEX, 0.65, mouth_color, 2)
+            cv2.putText(display_frame, f"YAWN: {yawn_yes_no} | Yawn Count: {snapshot.yawn_count}", (20, 235), cv2.FONT_HERSHEY_SIMPLEX, 0.65, mouth_color, 2)
 
-            cv2.putText(display_frame, f"Pitch: {snapshot.pitch_deg:+.1f}\u00b0  |  Yaw: {snapshot.yaw_deg:+.1f}\u00b0", (20, 310), cv2.FONT_HERSHEY_SIMPLEX, 0.7, head_color, 2)
-            cv2.putText(display_frame, f"HEAD: {snapshot.head_status.value}", (20, 340), cv2.FONT_HERSHEY_SIMPLEX, 0.8, head_color, 2)
+            cv2.putText(display_frame, f"Pitch: {snapshot.pitch_deg:+.1f}\u00b0 | Yaw: {snapshot.yaw_deg:+.1f}\u00b0 | HEAD: {snapshot.head_status.value}", (20, 270), cv2.FONT_HERSHEY_SIMPLEX, 0.7, head_color, 2)
 
-            cv2.putText(display_frame, f"Baseline EAR/MAR: {baseline_ear:.3f} / {baseline_mar:.3f} (r: calibrate lai)", (20, 360), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 0), 1)
+            cv2.putText(display_frame, f"Baseline EAR/MAR: {baseline_ear:.3f} / {baseline_mar:.3f} (r: calibrate lai)", (20, 390), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 0), 1)
 
             draw_ear_gauge(display_frame, ear_avg, baseline_ear, eye_threshold)
 
