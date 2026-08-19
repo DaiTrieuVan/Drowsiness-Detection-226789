@@ -76,7 +76,7 @@ class DrowsinessConfig:
     consec_frames_head_turn: int = 15     # Số frame quay đầu liên tiếp để xác nhận HEAD_TURNED
 
     # -------------------------------------------------------------------------
-    # 7. Drowsiness Score & Weights Config (Story 7 Enhanced)
+    # 7. Drowsiness Score & Weights Config
     # -------------------------------------------------------------------------
     weight_long_eye_closure: int = 3
     weight_high_perclos: int = 2
@@ -88,11 +88,17 @@ class DrowsinessConfig:
     score_threshold_drowsy: int = 5
 
     # -------------------------------------------------------------------------
-    # 8. Image Processing & Audio UI Config
+    # 8. Alarm & Audio UI Config (Story 8 Enhanced)
     # -------------------------------------------------------------------------
     use_clahe_default: bool = True
     clahe_clip_limit: float = 2.0
     clahe_tile_grid_size: tuple[int, int] = (8, 8)
+    
+    alarm_cooldown_sec: float = 1.5       # Thời gian giãn cách tối thiểu giữa 2 lần còi alarm (giây)
+    alarm_drowsy_freq: int = 1200         # Tần số còi báo động nguy hiểm (Hz)
+    alarm_drowsy_dur_ms: int = 600        # Độ dài mỗi tiếng bíp âm thanh (ms)
+    drowsy_consec_frames: int = 5         # Số frame DROWSY liên tiếp để chốt phát còi alarm
+
     beep_eye_freq: int = 1000
     beep_eye_dur_ms: int = 500
     beep_yawn_freq: int = 600
