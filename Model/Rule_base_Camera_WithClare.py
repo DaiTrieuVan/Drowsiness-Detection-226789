@@ -15,7 +15,7 @@ from mediapipe.tasks.python import vision
 
 
 # =============================================================================
-# CENTRAL CONFIGURATION AREA (STORY 1, 2, 3, 4)
+# CENTRAL CONFIGURATION AREA (STORY 1 - 5)
 # =============================================================================
 class EyeStatus(Enum):
     OPEN = "OPEN"
@@ -27,6 +27,12 @@ class MouthStatus(Enum):
     CLOSED = "CLOSED"
     OPEN = "OPEN"
     YAWNING = "YAWNING"
+
+
+class HeadStatus(Enum):
+    NORMAL = "NORMAL"
+    DOWN = "DOWN"
+    TURNED = "TURNED"
 
 
 @dataclass
@@ -59,9 +65,9 @@ class DrowsinessConfig:
     face_loss_tolerance_frames: int = 5   # Số frame dung thứ khi mất dấu khuôn mặt trước khi reset
 
     # -------------------------------------------------------------------------
-    # 4. Mouth & MAR / Yawn Rule Config (Story 4 Enhanced)
+    # 4. Mouth & MAR / Yawn Rule Config
     # -------------------------------------------------------------------------
-    consec_frames_yawn: int = 20          # Số frame mở miệng rộng liên tiếp để tính 1 lượt ngáp (phân biệt với nói chuyện)
+    consec_frames_yawn: int = 20          # Số frame mở miệng rộng liên tiếp để tính 1 lượt ngáp
     yawn_alarm_cooldown_sec: float = 1.5  # Giới hạn tần suất phát chuông báo ngáp (giây)
     yawn_duration_sec: float = 2.5        # Thời gian duy trì ngáp tối thiểu để ghi nhận ngáp sâu
 
@@ -72,10 +78,12 @@ class DrowsinessConfig:
     perclos_threshold: float = 0.20       # Ngưỡng PERCLOS (>20% thời gian nhắm mắt)
 
     # -------------------------------------------------------------------------
-    # 6. Head Pose Config (Chuẩn bị cho Story tiếp theo)
+    # 6. Head Pose Config (Story 5 Enhanced)
     # -------------------------------------------------------------------------
-    head_pitch_threshold: float = 20.0    # Ngưỡng góc cúi đầu (độ)
-    head_down_duration_sec: float = 2.0   # Thời gian cúi đầu liên tiếp (giây)
+    head_pitch_threshold: float = 15.0    # Ngưỡng góc cúi đầu (độ)
+    head_yaw_threshold: float = 25.0      # Ngưỡng góc quay đầu (độ)
+    consec_frames_head_down: int = 15     # Số frame cúi đầu liên tiếp để xác nhận HEAD_DOWN
+    consec_frames_head_turn: int = 15     # Số frame quay đầu liên tiếp để xác nhận HEAD_TURNED
 
     # -------------------------------------------------------------------------
     # 7. Drowsiness Score & Weights Config (Chuẩn bị cho Story tiếp theo)
@@ -282,6 +290,126 @@ class MouthTracker:
 
 
 # =============================================================================
+# HEAD POSE TRACKER & ESTIMATION (STORY 5)
+# =============================================================================
+# 3D Generic Facial Model Points cho SolvePnP (Mũi, Cằm, Khóe mắt L/R, Khóe miệng L/R)
+MODEL_POINTS_3D = np.array([
+    (0.0, 0.0, 0.0),             # Nose tip (Landmark 1)
+    (0.0, -330.0, -65.0),        # Chin (Landmark 152)
+    (-225.0, 170.0, -135.0),     # Left eye outer corner (Landmark 33)
+    (225.0, 170.0, -135.0),      # Right eye outer corner (Landmark 263)
+    (-150.0, -150.0, -125.0),    # Left mouth corner (Landmark 61)
+    (150.0, -150.0, -125.0)      # Right mouth corner (Landmark 291)
+], dtype=np.float64)
+
+
+def estimate_head_pose(landmarks, w: int, h: int) -> tuple[float, float, float]:
+    """
+    Ước lượng tư thế đầu (Head Pose) bằng SolvePnP.
+    Trả về (pitch, yaw, roll) tính bằng độ (°).
+    """
+    image_points = np.array([
+        (landmarks[1].x * w, landmarks[1].y * h),     # Nose tip
+        (landmarks[152].x * w, landmarks[152].y * h), # Chin
+        (landmarks[33].x * w, landmarks[33].y * h),   # Left eye outer corner
+        (landmarks[263].x * w, landmarks[263].y * h), # Right eye outer corner
+        (landmarks[61].x * w, landmarks[61].y * h),   # Left mouth corner
+        (landmarks[291].x * w, landmarks[291].y * h)  # Right mouth corner
+    ], dtype=np.float64)
+
+    focal_length = float(w)
+    center = (w / 2.0, h / 2.0)
+    camera_matrix = np.array([
+        [focal_length, 0, center[0]],
+        [0, focal_length, center[1]],
+        [0, 0, 1]
+    ], dtype=np.float64)
+    dist_coeffs = np.zeros((4, 1), dtype=np.float64)
+
+    success, rot_vec, trans_vec = cv2.solvePnP(
+        MODEL_POINTS_3D, image_points, camera_matrix, dist_coeffs, flags=cv2.SOLVEPNP_ITERATIVE
+    )
+
+    if not success:
+        return 0.0, 0.0, 0.0
+
+    rot_mat, _ = cv2.Rodrigues(rot_vec)
+    angles, _, _, _, _, _ = cv2.RQDecomp3x3(rot_mat)
+
+    pitch = float(angles[0])
+    yaw = float(angles[1])
+    roll = float(angles[2])
+
+    return pitch, yaw, roll
+
+
+@dataclass
+class HeadPoseTracker:
+    """
+    Theo dõi góc Pitch và Yaw của đầu, phân loại các trạng thái:
+    - HEAD_NORMAL: Hướng nhìn bình thường
+    - HEAD_DOWN: Cúi đầu kéo dài (Dấu hiệu ngủ gật)
+    - HEAD_TURNED: Quay trái/phải kéo dài (Dấu hiệu mất tập trung - không tự động coi là buồn ngủ)
+    """
+    status: HeadStatus = HeadStatus.NORMAL
+    down_frames: int = 0
+    turned_frames: int = 0
+    pitch: float = 0.0
+    yaw: float = 0.0
+    roll: float = 0.0
+    is_head_down: bool = False
+    is_head_turned: bool = False
+
+    def update(self, pitch: float, yaw: float, roll: float, config: DrowsinessConfig = CONFIG):
+        self.pitch = pitch
+        self.yaw = yaw
+        self.roll = roll
+
+        # Phán đoán góc nghiêng: pitch < -threshold (cúi đầu), |yaw| > threshold (quay đầu)
+        is_down_frame = pitch < -config.head_pitch_threshold
+        is_turned_frame = abs(yaw) > config.head_yaw_threshold
+
+        if is_down_frame:
+            self.down_frames += 1
+            self.turned_frames = 0
+            if self.down_frames >= config.consec_frames_head_down:
+                self.status = HeadStatus.DOWN
+                self.is_head_down = True
+                self.is_head_turned = False
+            else:
+                self.status = HeadStatus.NORMAL
+                self.is_head_down = False
+                self.is_head_turned = False
+        elif is_turned_frame:
+            self.turned_frames += 1
+            self.down_frames = 0
+            if self.turned_frames >= config.consec_frames_head_turn:
+                self.status = HeadStatus.TURNED
+                self.is_head_turned = True
+                self.is_head_down = False
+            else:
+                self.status = HeadStatus.NORMAL
+                self.is_head_down = False
+                self.is_head_turned = False
+        else:
+            self.down_frames = 0
+            self.turned_frames = 0
+            self.status = HeadStatus.NORMAL
+            self.is_head_down = False
+            self.is_head_turned = False
+
+    def reset(self):
+        self.status = HeadStatus.NORMAL
+        self.down_frames = 0
+        self.turned_frames = 0
+        self.pitch = 0.0
+        self.yaw = 0.0
+        self.roll = 0.0
+        self.is_head_down = False
+        self.is_head_turned = False
+
+
+# =============================================================================
 # CORE UTILITY FUNCTIONS
 # =============================================================================
 def compute_ear(landmarks, eye_indices, w, h):
@@ -380,7 +508,7 @@ def calibrate_baseline(detector, cap, config: DrowsinessConfig = CONFIG):
     return baseline_ear, eye_threshold, baseline_mar, yawn_threshold
 
 
-def draw_ear_gauge(img, ear_avg, baseline_ear, threshold, x=20, y=310, width=250, height=20, ear_max=0.45):
+def draw_ear_gauge(img, ear_avg, baseline_ear, threshold, x=20, y=370, width=250, height=20, ear_max=0.45):
     """Vạch vàng = baseline, vạch cam = threshold, chấm tròn = giá trị hiện tại."""
     def val_to_x(value, vmax):
         ratio = np.clip(value / vmax, 0, 1)
@@ -431,10 +559,11 @@ def main(config: DrowsinessConfig = CONFIG):
     print("Dang mo camera. Nhan 'c' de BAT/TAT CLAHE. Nhan 'r' de calibrate lai. Nhan 'q' de thoat.")
     print("Nhan '+' de tang do sang, '-' de giam do sang (hoac keo thanh cuon trackbar).")
 
-    # Khởi tạo EyeTracker, PERCLOSCalculator, và MouthTracker
+    # Khởi tạo EyeTracker, PERCLOSCalculator, MouthTracker, và HeadPoseTracker
     eye_tracker = EyeTracker()
     perclos_calc = PERCLOSCalculator(window_size=config.perclos_window_frames)
     mouth_tracker = MouthTracker()
+    head_tracker = HeadPoseTracker()
 
     last_alarm_time = 0
     last_yawn_alarm_time = 0
@@ -488,6 +617,10 @@ def main(config: DrowsinessConfig = CONFIG):
             ear_avg   = (ear_left + ear_right) / 2.0
             mar       = compute_mar(lm, config.mouth, w, h)
 
+            # --- Story 5: Head Pose Estimation & Tracking ---
+            pitch, yaw, roll = estimate_head_pose(lm, w, h)
+            head_tracker.update(pitch, yaw, roll, config)
+
             # --- Story 2: Eye closure update ---
             is_eye_closed_frame = ear_avg < eye_threshold
             trigger_eye_alarm = eye_tracker.update(is_eye_closed_frame, current_time, config)
@@ -511,7 +644,7 @@ def main(config: DrowsinessConfig = CONFIG):
 
                 cv2.rectangle(display_frame, (0, 0), (w, h), (0, 0, 255), 10)
                 cv2.putText(display_frame, "CANH BAO: TAI XE BUON NGU (LONG EYE CLOSURE)!!!",
-                            (20, 420), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 3)
+                            (20, 470), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 3)
 
                 if trigger_eye_alarm and (current_time - last_alarm_time > config.ear_alarm_cooldown_sec):
                     last_alarm_time = current_time
@@ -520,7 +653,7 @@ def main(config: DrowsinessConfig = CONFIG):
                         daemon=True
                     ).start()
 
-            # Thiết lập màu sắc và cảnh báo theo trạng thái miệng (Story 4)
+            # Thiết lập màu sắc và cảnh báo theo trạng thái miệng
             if mouth_tracker.status == MouthStatus.CLOSED:
                 mouth_color = (0, 255, 0)     # Xanh lá: Miệng ngậm
             elif mouth_tracker.status == MouthStatus.OPEN:
@@ -529,7 +662,7 @@ def main(config: DrowsinessConfig = CONFIG):
                 mouth_color = (0, 165, 255)   # Cam/Đỏ: Ngáp thực sự
 
                 cv2.putText(display_frame, "PHAT HIEN NGAP - DAU HIEU BUON NGU SOM",
-                            (20, 455), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 165, 255), 3)
+                            (20, 505), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 165, 255), 3)
 
                 if (trigger_yawn_alarm or mouth_tracker.is_yawning) and (current_time - last_yawn_alarm_time > config.yawn_alarm_cooldown_sec):
                     last_yawn_alarm_time = current_time
@@ -537,6 +670,14 @@ def main(config: DrowsinessConfig = CONFIG):
                         target=lambda: winsound.Beep(config.beep_yawn_freq, config.beep_yawn_dur_ms),
                         daemon=True
                     ).start()
+
+            # Thiết lập màu sắc trạng thái đầu (Story 5)
+            if head_tracker.status == HeadStatus.NORMAL:
+                head_color = (0, 255, 0)      # Xanh lá: Bình thường
+            elif head_tracker.status == HeadStatus.DOWN:
+                head_color = (0, 0, 255)      # Đỏ: Cúi đầu kéo dài (Ngủ gật)
+            else:  # TURNED
+                head_color = (0, 255, 255)    # Vàng: Quay đầu sang bên (Mất tập trung - không coi là buồn ngủ độc lập)
 
             # --- Vẽ landmark mắt ---
             for eye_pts in [config.left_eye, config.right_eye]:
@@ -550,7 +691,7 @@ def main(config: DrowsinessConfig = CONFIG):
             for p in mouth_pts:
                 cv2.circle(display_frame, p, 2, mouth_color, -1)
 
-            # --- Hiển thị thông tin Overlay (Story 4 Updated) ---
+            # --- Hiển thị thông tin Overlay (Story 5 Updated) ---
             cv2.putText(display_frame, f"EAR: {ear_avg:.3f} (nguong: {eye_threshold:.3f})", (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.8, eye_color, 2)
             cv2.putText(display_frame, f"EYE STATUS: {eye_tracker.status.value}", (20, 80), cv2.FONT_HERSHEY_SIMPLEX, 1.0, eye_color, 2)
             cv2.putText(display_frame, f"Closed Frames: {eye_tracker.closed_frames}/{config.consec_frames_eye} ({eye_tracker.closed_duration_sec:.1f}s)",
@@ -569,7 +710,11 @@ def main(config: DrowsinessConfig = CONFIG):
             yawn_yes_no = "YES" if mouth_tracker.is_yawning else "NO"
             cv2.putText(display_frame, f"YAWN: {yawn_yes_no}  |  Yawn Count: {mouth_tracker.yawn_count}", (20, 275), cv2.FONT_HERSHEY_SIMPLEX, 0.65, mouth_color, 2)
 
-            cv2.putText(display_frame, f"Baseline EAR/MAR: {baseline_ear:.3f} / {baseline_mar:.3f} (r: calibrate lai)", (20, 295), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 0), 1)
+            # Story 5: Head Pose Overlay (Pitch, Yaw, HEAD status)
+            cv2.putText(display_frame, f"Pitch: {pitch:+.1f}\u00b0  |  Yaw: {yaw:+.1f}\u00b0", (20, 310), cv2.FONT_HERSHEY_SIMPLEX, 0.7, head_color, 2)
+            cv2.putText(display_frame, f"HEAD: {head_tracker.status.value}", (20, 340), cv2.FONT_HERSHEY_SIMPLEX, 0.8, head_color, 2)
+
+            cv2.putText(display_frame, f"Baseline EAR/MAR: {baseline_ear:.3f} / {baseline_mar:.3f} (r: calibrate lai)", (20, 360), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 0), 1)
 
             draw_ear_gauge(display_frame, ear_avg, baseline_ear, eye_threshold)
 
@@ -587,6 +732,7 @@ def main(config: DrowsinessConfig = CONFIG):
             eye_tracker.reset_all()
             perclos_calc.reset()
             mouth_tracker.reset()
+            head_tracker.reset()
         elif key == ord('+') or key == ord('='):
             current_val = cv2.getTrackbarPos("Brightness", window_name)
             if current_val != -1 and current_val < 200:
