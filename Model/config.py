@@ -20,6 +20,12 @@ class HeadStatus(Enum):
     TURNED = "TURNED"
 
 
+class DriverLevel(Enum):
+    NORMAL = "NORMAL"
+    WARNING = "WARNING"
+    DROWSY = "DROWSY"
+
+
 @dataclass
 class DrowsinessConfig:
     """
@@ -70,14 +76,16 @@ class DrowsinessConfig:
     consec_frames_head_turn: int = 15     # Số frame quay đầu liên tiếp để xác nhận HEAD_TURNED
 
     # -------------------------------------------------------------------------
-    # 7. Drowsiness Score & Weights Config (Chuẩn bị cho Story tiếp theo)
+    # 7. Drowsiness Score & Weights Config (Story 7 Enhanced)
     # -------------------------------------------------------------------------
-    weight_ear: float = 0.35
-    weight_perclos: float = 0.30
-    weight_mar: float = 0.20
-    weight_head_pose: float = 0.15
-    drowsy_score_warning: float = 0.50    # Ngưỡng cảnh báo nhẹ
-    drowsy_score_alert: float = 0.70      # Ngưỡng báo động nguy hiểm
+    weight_long_eye_closure: int = 3
+    weight_high_perclos: int = 2
+    weight_long_blink: int = 1
+    weight_yawn: int = 1
+    weight_head_down: int = 2
+
+    score_threshold_warning: int = 3
+    score_threshold_drowsy: int = 5
 
     # -------------------------------------------------------------------------
     # 8. Image Processing & Audio UI Config
