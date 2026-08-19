@@ -3,14 +3,12 @@ import mediapipe as mp
 import numpy as np
 from scipy.spatial import distance
 import time
-import winsound
-import threading
 
 # Dùng API mới: mediapipe.tasks
 from mediapipe.tasks import python as mp_python
 from mediapipe.tasks.python import vision
 
-# Import các mô-đun được phân tách
+# Import các mô-đun được phân tách cho Story 8
 from config import EyeStatus, MouthStatus, HeadStatus, DriverLevel, DrowsinessConfig, CONFIG
 from temporal_state_manager import TemporalStateManager, TemporalStateSnapshot
 
@@ -191,7 +189,7 @@ def draw_ear_gauge(img, ear_avg, baseline_ear, threshold, x=20, y=410, width=250
 
 
 # =============================================================================
-# MAIN APPLICATION LOOP (STORY 7 INTEGRATION)
+# MAIN APPLICATION LOOP (STORY 8 INTEGRATION)
 # =============================================================================
 def main(config: DrowsinessConfig = CONFIG):
     base_options = mp_python.BaseOptions(model_asset_path=config.model_path)
@@ -218,11 +216,9 @@ def main(config: DrowsinessConfig = CONFIG):
     print("Dang mo camera. Nhan 'c' de BAT/TAT CLAHE. Nhan 'r' de calibrate lai. Nhan 'q' de thoat.")
     print("Nhan '+' de tang do sang, '-' de giam do sang (hoac keo thanh cuon trackbar).")
 
-    # Khởi tạo Quản lý trạng thái theo chuỗi thời gian (Story 6 & 7)
+    # Khởi tạo Quản lý trạng thái theo chuỗi thời gian & Alarm (Story 8)
     state_manager = TemporalStateManager(config)
 
-    last_alarm_time = 0
-    last_yawn_alarm_time = 0
     use_clahe = config.use_clahe_default
     brightness_offset = 0
 
@@ -250,7 +246,7 @@ def main(config: DrowsinessConfig = CONFIG):
         h, w = display_frame.shape[:2]
 
         img_rgb = cv2.cvtColor(display_frame, cv2.COLOR_BGR2RGB)
-        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=img_rgb)
+        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
         result = detector.detect(mp_image)
 
         clahe_text = "CLAHE: ON (c: toggle)" if use_clahe else "CLAHE: OFF (c: toggle)"
@@ -279,43 +275,29 @@ def main(config: DrowsinessConfig = CONFIG):
             mar       = compute_mar(lm, config.mouth, w, h)
             pitch, yaw, roll = estimate_head_pose(lm, w, h)
 
-            # Cập nhật TemporalStateManager nhận snapshot bất biến (Story 6 & 7)
+            # Cập nhật TemporalStateManager nhận snapshot bất biến (Story 8 Core)
             snapshot = state_manager.update_frame(
                 ear_avg=ear_avg, mar=mar, pitch=pitch, yaw=yaw, roll=roll,
                 eye_threshold=eye_threshold, yawn_threshold=yawn_threshold,
                 is_face_detected=True, current_time=current_time
             )
 
-            # --- Story 7: Thiết lập màu sắc và cảnh báo dựa trên DriverLevel & Drowsiness Score ---
+            # --- Story 8: Thiết lập màu sắc và cảnh báo dựa trên DriverLevel & AlarmManager ---
             if snapshot.driver_level == DriverLevel.NORMAL:
-                driver_level_color = (0, 255, 0)   # Xanh lá
+                driver_level_color = (0, 255, 0)   # Xanh lá: Bình thường (Không alarm)
             elif snapshot.driver_level == DriverLevel.WARNING:
-                driver_level_color = (0, 255, 255) # Vàng: Mệt mỏi nhẹ
+                driver_level_color = (0, 255, 255) # Vàng: Mệt mỏi nhẹ (Chưa alarm)
             else:  # DROWSY
                 driver_level_color = (0, 0, 255)   # Đỏ: Nguy hiểm buồn ngủ
-                cv2.rectangle(display_frame, (0, 0), (w, h), (0, 0, 255), 10)
-                cv2.putText(display_frame, "CANH BAO: TAI XE BUON NGU NGUY HIEM (DROWSY)!!!",
-                            (20, 510), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 3)
+                if snapshot.is_alarm_active:
+                    cv2.rectangle(display_frame, (0, 0), (w, h), (0, 0, 255), 10)
+                    cv2.putText(display_frame, "CANH BAO DANGER ALARM: TAI XE BUON NGU!!!",
+                                (20, 510), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 3)
 
-            # Phân màu từng thành phần
+            # Phân màu các chỉ số thành phần
             eye_color = (0, 0, 255) if snapshot.eye_status == EyeStatus.LONG_CLOSED else ((0, 165, 255) if snapshot.eye_status == EyeStatus.CLOSED else (0, 255, 0))
             mouth_color = (0, 165, 255) if snapshot.mouth_status == MouthStatus.YAWNING else ((0, 255, 255) if snapshot.mouth_status == MouthStatus.OPEN else (0, 255, 0))
             head_color = (0, 0, 255) if snapshot.head_status == HeadStatus.DOWN else ((0, 255, 255) if snapshot.head_status == HeadStatus.TURNED else (0, 255, 0))
-
-            # Phát còi Beep nếu có tín hiệu trigger
-            if snapshot.trigger_eye_alarm and (current_time - last_alarm_time > config.ear_alarm_cooldown_sec):
-                last_alarm_time = current_time
-                threading.Thread(
-                    target=lambda: winsound.Beep(config.beep_eye_freq, config.beep_eye_dur_ms),
-                    daemon=True
-                ).start()
-
-            if (snapshot.trigger_yawn_alarm or snapshot.is_yawning) and (current_time - last_yawn_alarm_time > config.yawn_alarm_cooldown_sec):
-                last_yawn_alarm_time = current_time
-                threading.Thread(
-                    target=lambda: winsound.Beep(config.beep_yawn_freq, config.beep_yawn_dur_ms),
-                    daemon=True
-                ).start()
 
             # --- Vẽ landmark mắt & miệng ---
             for eye_pts in [config.left_eye, config.right_eye]:
@@ -328,10 +310,12 @@ def main(config: DrowsinessConfig = CONFIG):
             for p in mouth_pts:
                 cv2.circle(display_frame, p, 2, mouth_color, -1)
 
-            # --- Story 7 UI Overlay: Hiển thị Drowsiness Score & Driver Level ---
+            # --- Story 8 UI Overlay: Display Driver Level & Alarm Status ---
+            alarm_tag = "[ALARM: ACTIVE]" if snapshot.is_alarm_active else "[ALARM: OFF]"
+            cv2.putText(display_frame, f"DRIVER LEVEL: {snapshot.driver_level.value} (Score: {snapshot.drowsiness_score}) {alarm_tag}",
+                        (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.85, driver_level_color, 2)
+
             signals_str = ", ".join(snapshot.active_signals) if snapshot.active_signals else "None"
-            cv2.putText(display_frame, f"DRIVER LEVEL: {snapshot.driver_level.value} (Score: {snapshot.drowsiness_score})",
-                        (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.9, driver_level_color, 2)
             cv2.putText(display_frame, f"Signals: [{signals_str}]", (20, 70), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (200, 200, 200), 1)
 
             # Hiển thị thông số chi tiết

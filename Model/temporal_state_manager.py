@@ -2,6 +2,7 @@ from dataclasses import dataclass, field
 from collections import deque
 from config import EyeStatus, MouthStatus, HeadStatus, DriverLevel, DrowsinessConfig, CONFIG
 from drowsiness_score import calculate_drowsiness_score
+from alarm_manager import AlarmManager
 
 
 @dataclass(frozen=True)
@@ -40,6 +41,9 @@ class TemporalStateSnapshot:
     drowsiness_score: int
     driver_level: DriverLevel
     active_signals: tuple[str, ...]
+
+    # Story 8: Alarm System Integration
+    is_alarm_active: bool
 
     # Cờ tín hiệu báo động & trạng thái
     trigger_eye_alarm: bool
@@ -271,7 +275,7 @@ class HeadPoseTracker:
 
 
 # =============================================================================
-# TEMPORAL STATE MANAGER (STORY 6 & 7 MAIN CLASS)
+# TEMPORAL STATE MANAGER (STORY 6, 7 & 8 MAIN CLASS)
 # =============================================================================
 class TemporalStateManager:
     """
@@ -285,6 +289,7 @@ class TemporalStateManager:
         self.perclos_calc = PERCLOSCalculator(window_size=config.perclos_window_frames)
         self.mouth_tracker = MouthTracker()
         self.head_tracker = HeadPoseTracker()
+        self.alarm_manager = AlarmManager(config)
 
     def update_frame(
         self,
@@ -334,6 +339,9 @@ class TemporalStateManager:
             config=self.config
         )
 
+        # 6. Story 8: Xử lý Alarm decision qua AlarmManager
+        is_alarm_active, _ = self.alarm_manager.process_alarm(driver_level, current_time)
+
         # Đóng gói thành Snapshot bất biến độc lập với UI
         return TemporalStateSnapshot(
             eye_status=self.eye_tracker.status,
@@ -362,6 +370,8 @@ class TemporalStateManager:
             driver_level=driver_level,
             active_signals=tuple(active_signals),
 
+            is_alarm_active=is_alarm_active,
+
             trigger_eye_alarm=trigger_eye_alarm,
             trigger_yawn_alarm=trigger_yawn_alarm,
             is_face_detected=is_face_detected
@@ -373,3 +383,4 @@ class TemporalStateManager:
         self.perclos_calc.reset()
         self.mouth_tracker.reset()
         self.head_tracker.reset()
+        self.alarm_manager.reset()
