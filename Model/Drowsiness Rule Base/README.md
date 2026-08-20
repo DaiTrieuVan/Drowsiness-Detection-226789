@@ -1,10 +1,10 @@
-# 🚗 Drowsiness Detection System — Rule-Based Architecture
+# Drowsiness Detection System — Rule-Based Architecture
 
 Hệ thống giám sát và phát hiện buồn ngủ tài xế theo thời gian thực (Real-time Driver Drowsiness & Fatigue Detection System) dựa trên các quy tắc xử lý chuỗi thời gian (Rule-Based Temporal State Processing) và thị giác máy tính.
 
 ---
 
-## 📌 1. Tổng Quan Hệ Thống
+## 1. Tổng Quan Hệ Thống
 
 Hệ thống kết hợp phân tích đa tín hiệu sinh học và tư thế khuôn mặt (Multi-Modal Signal Fusion) để phát hiện sớm các dấu hiệu mệt mỏi, chớp mắt kéo dài, ngáp và gật gù của tài xế. 
 
@@ -12,7 +12,7 @@ Toàn bộ thuật toán được tối ưu hóa để chạy trực tiếp trê
 
 ---
 
-## 🛠️ 2. Công Nghệ & Thư Viện Sử Dụng
+## 2. Công Nghệ & Thư Viện Sử Dụng
 
 | Công nghệ / Thư viện | Vai trò trong hệ thống |
 | :--- | :--- |
@@ -26,7 +26,7 @@ Toàn bộ thuật toán được tối ưu hóa để chạy trực tiếp trê
 
 ---
 
-## 🏗️ 3. Kiến Trúc Mô-đun & Thành Phần Cốt Lõi
+## 3. Kiến Trúc Mô-đun & Thành Phần Cốt Lõi
 
 Toàn bộ mã nguồn được thiết kế theo nguyên lý **Clean Architecture**, phân tách hoàn toàn giữa xử lý tín hiệu, logic trạng thái và giao diện người dùng:
 
@@ -46,9 +46,9 @@ Drowsiness Rule Base/
 
 ---
 
-## 📐 4. Các Quy Tắc Nhận Diện (Rule-Based Engines)
+## 4. Các Quy Tắc Nhận Diện (Rule-Based Engines)
 
-### 👁️ A. Eye Aspect Ratio (EAR) & PERCLOS (`EyeTracker` & `PERCLOSCalculator`)
+### A. Eye Aspect Ratio (EAR) & PERCLOS (`EyeTracker` & `PERCLOSCalculator`)
 1. **Individual Baseline Calibration**: Tính trung vị (Median) EAR trong 60 frames đầu khi mắt mở bình thường:
    $$\text{eye\_threshold} = \text{baseline\_ear} \times 0.75$$
 2. **EAR Formula**: Tính tỉ lệ mở mắt dựa trên 6 mốc cực mắt:
@@ -63,7 +63,7 @@ Drowsiness Rule Base/
 
 ---
 
-### 👄 B. Mouth Aspect Ratio (MAR) & Yawn Detection (`MouthTracker`)
+### B. Mouth Aspect Ratio (MAR) & Yawn Detection (`MouthTracker`)
 1. **MAR Formula**: Tỉ lệ mở miệng theo chiều dọc / chiều ngang:
    $$\text{MAR} = \frac{\|p_{\text{top}} - p_{\text{bottom}}\|}{\|p_{\text{left}} - p_{\text{right}}\|}$$
 2. **Yawn State Machine**:
@@ -72,7 +72,7 @@ Drowsiness Rule Base/
 
 ---
 
-### 👤 C. Head Pose Estimation (`HeadPoseTracker`)
+### C. Head Pose Estimation (`HeadPoseTracker`)
 1. **3D SolvePnP Solver**: Khôi phục góc xoay 3D dựa trên mô hình khuôn mặt chuẩn và 6 điểm mốc chính (mũi, cằm, khóe mắt, khóe miệng).
 2. **Classification**:
    - `HEAD_DOWN`: $\text{Pitch} < -15^\circ$ duy trì $\ge 15$ frames (Dấu hiệu ngủ gật/gật gù).
@@ -80,7 +80,7 @@ Drowsiness Rule Base/
 
 ---
 
-### 📊 D. Multi-Modal Drowsiness Scoring (`drowsiness_score.py`)
+### D. Multi-Modal Drowsiness Scoring (`drowsiness_score.py`)
 Mỗi frame, hệ thống tính toán **Drowsiness Score** bằng cách cộng dồn các tín hiệu trọng số:
 
 | Tín hiệu đang kích hoạt | Trọng số điểm |
@@ -98,14 +98,14 @@ Mỗi frame, hệ thống tính toán **Drowsiness Score** bằng cách cộng d
 
 ---
 
-### 🔔 E. Async Rate-Limited Alarm Engine (`alarm_manager.py`)
+### E. Async Rate-Limited Alarm Engine (`alarm_manager.py`)
 - **Non-blocking Execution**: Lệnh `winsound.Beep(1200Hz, 600ms)` chạy trong `threading.Thread(daemon=True)`, đảm bảo camera loop đạt 30+ FPS không bị khựng đơ.
 - **Frame Lock**: Trạng thái `DROWSY` phải duy trì đủ $\ge 5$ frames liên tiếp mới chốt phát còi.
 - **Cooldown Interval**: Giãn cách tối thiểu $1.5$ giây giữa các tiếng bíp để tránh spam âm thanh dồn dập.
 
 ---
 
-## 🖥️ 5. Giao Diện Tkinter Dashboard (`dashboard_gui.py`)
+## 5. Giao Diện Tkinter Dashboard (`dashboard_gui.py`)
 
 Giao diện Dark Mode chia đôi màn hình độc đáo:
 - **Bên trái**: Luồng Video Camera realtime có tích hợp vạch **EAR Gauge** đo độ mở mắt.
@@ -113,7 +113,7 @@ Giao diện Dark Mode chia đôi màn hình độc đáo:
 
 ---
 
-## 🚀 6. Hướng Dẫn Khởi Chạy
+## 6. Hướng Dẫn Khởi Chạy
 
 ### Cách 1: Khởi chạy Giao diện Tkinter Realtime Dashboard (Khuyên dùng)
 ```bash
@@ -124,6 +124,3 @@ python "Drowsiness Rule Base/dashboard_gui.py"
 ```bash
 python "Drowsiness Rule Base/Rule_base_Camera_WithClare.py"
 ```
-
----
-*Phát triển bởi đội ngũ Kỹ sư Lập trình AI — Nhánh `feat/RuleBase`.*
