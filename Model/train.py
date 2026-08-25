@@ -14,12 +14,16 @@ from tensorflow.keras.callbacks import EarlyStopping, ReduceLROnPlateau, ModelCh
 from tensorflow.keras.preprocessing.image import ImageDataGenerator
 from tensorflow.keras.utils import to_categorical
 
+SEED = 42
+np.random.seed(SEED)
+tf.random.set_seed(SEED)
+
 IMG_WIDTH = 64
 IMG_HEIGHT = 34
 
-DATASET_ROOT = r"D:\duAnPython\Dataset\Train"
+DATASET_ROOT = r"D:\duAnPython\TrainAIDetectEYES2\Model\data"
 
-LABELS = ["Closed", "Opened"]
+LABELS = ["sleepy", "awake"]   # class 0 = sleepy (mắt nhắm), class 1 = awake (mắt mở)
 CLASS_NAMES = ["Closed", "Open"]
 
 
@@ -99,7 +103,7 @@ if __name__ == "__main__":
     y_test_cat = to_categorical(y_test, num_classes=2)
 
     print("--- STEP 5: DATA AUGMENTATION ---")
-    seed = 42
+    seed = SEED
     train_datagen = ImageDataGenerator(
         zoom_range=0.2,
         horizontal_flip=True,
@@ -120,17 +124,17 @@ if __name__ == "__main__":
     model = Sequential([
         Conv2D(32, (3, 3), padding="same", input_shape=(IMG_HEIGHT, IMG_WIDTH, 3)),
         BatchNormalization(),
-        Activation("reLu"),
+        Activation("relu"),
         MaxPooling2D(2, 2),
 
         Conv2D(64, (3, 3), padding="same"),
         BatchNormalization(),
-        Activation("reLu"),
+        Activation("relu"),
         MaxPooling2D(2, 2),
 
         Conv2D(128, (3, 3), padding="same"),
         BatchNormalization(),
-        Activation("reLu"),
+        Activation("relu"),
         MaxPooling2D(2, 2),
 
         GlobalAveragePooling2D(),
