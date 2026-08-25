@@ -9,10 +9,17 @@ Tác giả: Chuyên gia Computer Vision & Kỹ sư AI
 import os
 import sys
 import time
+
+if sys.stdout and hasattr(sys.stdout, 'reconfigure'):
+    sys.stdout.reconfigure(encoding='utf-8')
+if sys.stderr and hasattr(sys.stderr, 'reconfigure'):
+    sys.stderr.reconfigure(encoding='utf-8')
+
 import cv2
 import dlib
 import numpy as np
 import tensorflow as tf
+
 
 # Kích thước ảnh đầu vào mô hình CNN
 IMG_WIDTH = 64
@@ -60,7 +67,7 @@ def main():
     # -------------------------------------------------------------------------
     # Cấu hình đường dẫn mô hình và dlib
     # -------------------------------------------------------------------------
-    model_path = "drowiness_fixed.h5"
+    model_path = "drowiness_best.h5"
     predictor_path = os.path.join("models", "shape_predictor_68_face_landmarks.dat")
     
     # Số khung hình liên tiếp nhắm cả hai mắt để đưa ra cảnh báo buồn ngủ
@@ -95,18 +102,42 @@ def main():
     (rStart, rEnd) = (36, 42)
     (lStart, lEnd) = (42, 48)
 
-    # 3. Khởi động Webcam
+    # 3. Khởi động Webcam (Dùng cv2.CAP_DSHOW để sửa lỗi Windows MSMF -1072875772)
     print("[INFO] Đang mở Webcam...")
-    cap = cv2.VideoCapture(0)
-    time.sleep(1.0) # Chờ camera ổn định
+    cap = None
+    for cam_idx in [0, 1, 2]:
+        for api in [cv2.CAP_DSHOW, cv2.CAP_MSMF, cv2.CAP_ANY]:
+            temp_cap = cv2.VideoCapture(cam_idx, api)
+            if temp_cap.isOpened():
+                # Thử đọc 1 frame kiểm tra
+                ret, test_frame = temp_cap.read()
+                if ret and test_frame is not None:
+                    cap = temp_cap
+                    print(f"[INFO] Kết nối Webcam thành công (Index: {cam_idx})")
+                    break
+                temp_cap.release()
+        if cap is not None:
+            break
 
+    if cap is None or not cap.isOpened():
+        print("[ERROR] Không thể truy cập Webcam! Vui lòng kiểm tra xem có ứng dụng khác (Zoom, Teams, Camera) đang dùng camera không.")
+        sys.exit(1)
+
+    time.sleep(0.5)
     print("[INFO] Bắt đầu nhận diện. Nhấn 'q' để thoát.")
 
+    consec_fail = 0
     while True:
         ret, frame = cap.read()
-        if not ret:
-            print("[WARNING] Không thể đọc khung hình từ Webcam.")
-            break
+        if not ret or frame is None:
+            consec_fail += 1
+            if consec_fail > 10:
+                print("[WARNING] Thất bại liên tiếp khi đọc khung hình từ Webcam. Dừng chương trình.")
+                break
+            time.sleep(0.05)
+            continue
+        consec_fail = 0
+
 
         # Chuẩn hóa kích thước khung hình hiển thị
         height, width = frame.shape[:2]
