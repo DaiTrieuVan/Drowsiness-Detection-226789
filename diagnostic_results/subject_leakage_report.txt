@@ -1,0 +1,12 @@
+=== BÁO CÁO PHÂN TÍCH DATA LEAKAGE & OVERFITTING ===
+Tập Train: 50937 ảnh, 37 subjects
+Tập Val:   16980 ảnh, 37 subjects
+Tập Test:  16981 ảnh, 37 subjects
+Tỷ lệ trùng lặp Subject Train vs Val:  100.00%
+Tỷ lệ trùng lặp Subject Train vs Test: 100.00%
+
+KẾT LUẬN KỸ THUẬT:
+1. 100% đối tượng người trong tập Test đã từng xuất hiện ở tập Train (Random Split theo frame).
+2. Điều này giải thích tại sao mô hình đạt Accuracy tới 99% trên tập Test offline (do học thuộc đặc điểm khuôn mặt/mắt của 37 người này).
+3. Khi thử nghiệm thực tế với người dùng mới (Person 38) trên Webcam, mô hình gặp hiện tượng Domain Gap & Subject Shift dẫn đến chập chờn.
+4. MRL Dataset là ảnh hồng ngoại (Infrared), trong khi Webcam thực tế là ánh sáng tự nhiên (Visible RGB/BGR).
