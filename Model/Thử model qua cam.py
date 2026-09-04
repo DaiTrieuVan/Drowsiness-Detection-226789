@@ -63,12 +63,61 @@ def crop_eye_region(img, eye_pts, padding_ratio=1.5):
     eye_resized = cv2.resize(eye_crop, (IMG_WIDTH, IMG_HEIGHT), interpolation=cv2.INTER_CUBIC)
     return eye_resized
 
+def preprocess_eye_for_model(eye_img, target_h, target_w, target_c):
+    """
+    Tiền xử lý ảnh vùng mắt phù hợp với cấu hình đầu vào của mô hình:
+    - Resize về kích thước chuẩn (target_w, target_h)
+    - Chuyển đổi hệ màu (Grayscale 1 kênh hoặc RGB/BGR 3 kênh) theo đúng kiến trúc mô hình
+    - Chuẩn hóa giá trị pixel về [0, 1]
+    - Thêm batch dimension để sẵn sàng đưa vào model.predict()
+    """
+    if eye_img is None:
+        return None
+        
+    # Đảm bảo đúng kích thước (target_w, target_h)
+    if eye_img.shape[0] != target_h or eye_img.shape[1] != target_w:
+        resized = cv2.resize(eye_img, (target_w, target_h), interpolation=cv2.INTER_CUBIC)
+    else:
+        resized = eye_img.copy()
+
+    if target_c == 1:
+        # Chuyển đổi sang ảnh xám (Grayscale) cho các model V1 -> V10
+        if len(resized.shape) == 3 and resized.shape[2] == 3:
+            gray = cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY)
+        elif len(resized.shape) == 3 and resized.shape[2] == 1:
+            gray = resized[:, :, 0]
+        else:
+            gray = resized
+        normalized = gray.astype("float32") / 255.0
+        # Shape: (1, target_h, target_w, 1)
+        inp = np.expand_dims(normalized, axis=(0, -1))
+    else:
+        # Ảnh màu 3 kênh cho model V0
+        if len(resized.shape) == 2 or (len(resized.shape) == 3 and resized.shape[2] == 1):
+            color = cv2.cvtColor(resized, cv2.COLOR_GRAY2BGR)
+        else:
+            color = resized
+        normalized = color.astype("float32") / 255.0
+        # Shape: (1, target_h, target_w, 3)
+        inp = np.expand_dims(normalized, axis=0)
+
+    return inp
+
+
 def main():
     # -------------------------------------------------------------------------
     # Cấu hình đường dẫn mô hình và dlib
     # -------------------------------------------------------------------------
-    model_path = "drowiness_best.h5"
-    predictor_path = os.path.join("models", "shape_predictor_68_face_landmarks.dat")
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    project_root = os.path.abspath(os.path.join(script_dir, ".."))
+
+    # Đường dẫn mô hình mặc định (có thể đổi sang bất kỳ model nào từ V0 đến V10)
+    # Ví dụ:
+    # - V10 Ultimate: os.path.join(project_root, "Kết quả train", "V10_UltimateHybrid", "drowiness_v10_ultimate.h5")
+    # - V4 Batch16:  os.path.join(project_root, "Kết quả train", "V4_BatchSize16_Dropout03", "drowiness_v4_batch16.h5")
+    # - V0 Baseline: os.path.join(project_root, "Kết quả train", "V0_Baseline_RGB", "drowiness_v0_baseline.h5")
+    model_path = os.path.join(project_root, "Kết quả train", "V10_UltimateHybrid", "drowiness_v10_ultimate.h5")
+    predictor_path = os.path.join(project_root, "models", "shape_predictor_68_face_landmarks.dat")
     
     # Số khung hình liên tiếp nhắm cả hai mắt để đưa ra cảnh báo buồn ngủ
     CONSEC_FRAMES_ALERT = 15
@@ -77,7 +126,7 @@ def main():
     # Kiểm tra sự tồn tại của các file mô hình
     if not os.path.exists(model_path):
         print(f"[ERROR] Không tìm thấy file mô hình '{model_path}'!")
-        print("Vui lòng chạy file train.py trước để huấn luyện và tạo ra mô hình này.")
+        print("Vui lòng kiểm tra lại đường dẫn mô hình hoặc chạy huấn luyện trước.")
         sys.exit(1)
 
     if not os.path.exists(predictor_path):
@@ -85,13 +134,31 @@ def main():
         sys.exit(1)
 
     # 1. Tải mô hình CNN phân loại mắt nhắm/mở
-    print("[INFO] Đang tải mô hình CNN Keras...")
+    print(f"[INFO] Đang tải mô hình CNN Keras từ: {model_path} ...")
     try:
-        model = tf.keras.models.load_model(model_path)
+        model = tf.keras.models.load_model(model_path, compile=False)
         print("[INFO] Đã tải mô hình thành công.")
     except Exception as e:
         print(f"[ERROR] Lỗi khi tải mô hình CNN: {e}")
         sys.exit(1)
+
+    # Tự động trích xuất kích thước đầu vào và số kênh màu từ mô hình
+    input_shape = model.input_shape
+    print(f"[INFO] Cấu hình đầu vào của Model (input_shape): {input_shape}")
+    
+    if len(input_shape) == 4:
+        target_h = input_shape[1] if input_shape[1] is not None else 34
+        target_w = input_shape[2] if input_shape[2] is not None else 64
+        target_c = input_shape[3] if input_shape[3] is not None else 1
+    elif len(input_shape) == 3:
+        target_h = input_shape[1] if input_shape[1] is not None else 34
+        target_w = input_shape[2] if input_shape[2] is not None else 64
+        target_c = 1
+    else:
+        target_h, target_w, target_c = 34, 64, 1
+
+    color_mode = "Grayscale (1 kênh)" if target_c == 1 else "Color BGR (3 kênh)"
+    print(f"[INFO] -> Model yêu cầu: Kích thước ({target_w}x{target_h}), Hệ màu: {color_mode}")
 
     # 2. Khởi tạo dlib detector và predictor
     print("[INFO] Đang tải bộ dò khuôn mặt dlib...")
@@ -109,7 +176,6 @@ def main():
         for api in [cv2.CAP_DSHOW, cv2.CAP_MSMF, cv2.CAP_ANY]:
             temp_cap = cv2.VideoCapture(cam_idx, api)
             if temp_cap.isOpened():
-                # Thử đọc 1 frame kiểm tra
                 ret, test_frame = temp_cap.read()
                 if ret and test_frame is not None:
                     cap = temp_cap
@@ -138,7 +204,6 @@ def main():
             continue
         consec_fail = 0
 
-
         # Chuẩn hóa kích thước khung hình hiển thị
         height, width = frame.shape[:2]
         target_width = 640
@@ -151,6 +216,8 @@ def main():
 
         left_status = "N/A"
         right_status = "N/A"
+        left_conf = 0.0
+        right_conf = 0.0
         
         if len(rects) > 0:
             # Lấy khuôn mặt đầu tiên phát hiện được
@@ -165,41 +232,40 @@ def main():
             # Cắt ảnh vùng mắt trái và mắt phải
             left_eye_img = crop_eye_region(display_frame, left_eye_pts)
             right_eye_img = crop_eye_region(display_frame, right_eye_pts)
-            left_eye_img = cv2.flip(left_eye_img, 1)
-            # Dự đoán nhãn mắt bằng mô hình CNN
+
             is_left_closed = False
             is_right_closed = False
 
             if left_eye_img is not None:
-                # Tiền xử lý ảnh giống như khi train (rescale 1/255)
-                left_inp = left_eye_img.astype("float32") / 255.0
-                left_inp = np.expand_dims(left_inp, axis=0) # Add batch dimension (1, 34, 64, 3)
+                # Tiền xử lý tự động theo shape của model
+                left_inp = preprocess_eye_for_model(left_eye_img, target_h, target_w, target_c)
                 
                 pred_l = model.predict(left_inp, verbose=0)[0]
                 pred_l_class = np.argmax(pred_l) # 0: Closed, 1: Open
+                left_conf = float(pred_l[pred_l_class]) * 100
                 left_status = "CLOSED" if pred_l_class == 0 else "OPEN"
                 is_left_closed = (pred_l_class == 0)
 
                 # Vẽ ảnh mắt trái thu nhỏ lên góc trên màn hình để theo dõi trực quan
                 display_frame[10:10+34, 10:10+64] = left_eye_img
                 cv2.rectangle(display_frame, (10, 10), (10+64, 10+34), (0, 255, 0), 1)
-                cv2.putText(display_frame, f"L: {left_status}", (10, 60), 
+                cv2.putText(display_frame, f"L: {left_status} ({left_conf:.0f}%)", (10, 60), 
                             cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 255, 0) if not is_left_closed else (0, 0, 255), 1)
 
             if right_eye_img is not None:
-                # Tiền xử lý ảnh
-                right_inp = right_eye_img.astype("float32") / 255.0
-                right_inp = np.expand_dims(right_inp, axis=0)
+                # Tiền xử lý tự động theo shape của model
+                right_inp = preprocess_eye_for_model(right_eye_img, target_h, target_w, target_c)
                 
                 pred_r = model.predict(right_inp, verbose=0)[0]
                 pred_r_class = np.argmax(pred_r)
+                right_conf = float(pred_r[pred_r_class]) * 100
                 right_status = "CLOSED" if pred_r_class == 0 else "OPEN"
                 is_right_closed = (pred_r_class == 0)
 
                 # Vẽ ảnh mắt phải thu nhỏ lên góc trên màn hình
-                display_frame[10:10+34, 85:85+64] = right_eye_img
-                cv2.rectangle(display_frame, (85, 10), (85+64, 10+34), (0, 255, 0), 1)
-                cv2.putText(display_frame, f"R: {right_status}", (85, 60), 
+                display_frame[10:10+34, 110:110+64] = right_eye_img
+                cv2.rectangle(display_frame, (110, 10), (110+64, 10+34), (0, 255, 0), 1)
+                cv2.putText(display_frame, f"R: {right_status} ({right_conf:.0f}%)", (110, 60), 
                             cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 255, 0) if not is_right_closed else (0, 0, 255), 1)
 
             # Vẽ các điểm landmarks xung quanh khuôn mặt và mắt
